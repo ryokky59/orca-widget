@@ -47,8 +47,8 @@
   class DateFormatter {
     string(d) {
       const pad = (n) => String(n).padStart(2, "0");
-      return (this.dateFormat || "HH:mm").replace(/E|HH|H|mm/g, (t) =>
-        t === "E" ? "日月火水木金土"[d.getDay()] : t === "HH" ? pad(d.getHours()) : t === "H" ? d.getHours() : pad(d.getMinutes()));
+      return (this.dateFormat || "HH:mm").replace(/E|HH|H|mm|M|d/g, (t) =>
+        t === "M" ? d.getMonth() + 1 : t === "d" ? d.getDate() : t === "E" ? "日月火水木金土"[d.getDay()] : t === "HH" ? pad(d.getHours()) : t === "H" ? d.getHours() : pad(d.getMinutes()));
     }
   }
 

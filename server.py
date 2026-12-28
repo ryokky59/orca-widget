@@ -58,22 +58,39 @@ def shorten(text, n=60):
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def claude_usage():
-    """Claude の使用上限（5時間枠・週枠）の使用率。取れなければ None。"""
-    try:
-        rl = (run_json("account", "list").get("rateLimits") or {}).get("claude") or {}
-    except Exception:
-        return None
+def provider_usage(rl, now_ms):
+    """1 サービスぶんの使用上限。status が "ok" のときだけ枠（session / weekly / monthly など）が入る。"""
+    rl = rl or {}
     if rl.get("status") != "ok":
-        return None
+        signed_out = "not signed in" in (rl.get("error") or "").lower()
+        return {"status": "signed-out" if signed_out else rl.get("status") or "unavailable"}
 
     def window(w):
         if not w or w.get("usedPercent") is None:
             return None
-        return {"usedPercent": w["usedPercent"], "resetsAt": w.get("resetsAt")}
+        return {"usedPercent": round(w["usedPercent"]), "resetsAt": w.get("resetsAt")}
 
-    return {"session": window(rl.get("session")), "weekly": window(rl.get("weekly")),
-            "fableWeekly": window(rl.get("fableWeekly")), "updatedAt": rl.get("updatedAt")}
+    session, monthly = rl.get("session"), rl.get("monthly")
+    # Codex の Go プランは 30 日枠しかないが、Orca はそれを 5 時間枠（session）に入れて返す。
+    # リセットが枠の長さより先なら 5 時間枠ではありえないので、これも月枠とみなす
+    if session and not monthly:
+        length_ms = (session.get("windowMinutes") or 300) * 60000
+        too_far = (session.get("resetsAt") or 0) - now_ms > length_ms + 5 * 60000
+        if too_far or (rl.get("provider") == "codex" and rl.get("planType") == "go"):
+            session, monthly = None, session
+
+    return {"status": "ok", "session": window(session), "weekly": window(rl.get("weekly")),
+            "monthly": window(monthly), "fableWeekly": window(rl.get("fableWeekly")),
+            "updatedAt": rl.get("updatedAt")}
+
+
+def all_usages(now_ms):
+    """Claude / Codex / Grok の使用上限。Orca から取れなければ None。"""
+    try:
+        limits = run_json("account", "list").get("rateLimits") or {}
+    except Exception:
+        return None
+    return {name: provider_usage(limits.get(name), now_ms) for name in ("claude", "codex", "grok")}
 
 
 def summarize():
@@ -87,7 +104,7 @@ def summarize():
 
     if not runtime_ready:
         return {"ok": True, "generatedAt": now_ms, "appRunning": app_running,
-                "runtimeReady": False, "counts": {}, "agents": [], "usage": None}
+                "runtimeReady": False, "counts": {}, "agents": [], "usage": None, "usages": None}
 
     ps = run_json("worktree", "ps")
     counts = {"working": 0, "attention": 0, "done": 0, "idle": 0, "subagents": 0,
@@ -141,8 +158,12 @@ def summarize():
     order = {"attention": 0, "working": 1, "done": 2}
     agents.sort(key=lambda x: (order.get("attention" if x["attention"] else x["state"], 3),
                                -(x["updatedAt"] or 0)))
+    usages = all_usages(now_ms)
+    claude = (usages or {}).get("claude") or {}
     return {"ok": True, "generatedAt": now_ms, "appRunning": app_running,
-            "runtimeReady": True, "counts": counts, "agents": agents, "usage": claude_usage()}
+            "runtimeReady": True, "counts": counts, "agents": agents,
+            # usage は Claude だけを見る古い OrcaStatus.js とロック画面用
+            "usage": claude if claude.get("status") == "ok" else None, "usages": usages}
 
 
 def get_status():

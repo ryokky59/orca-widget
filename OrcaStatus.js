@@ -15,6 +15,14 @@ const REFRESH_MIN = 5;
 const ORCA_HOST_ID = "";
 // 入力待ち・承認待ちがこの分数を超えたら赤で強調する
 const LONG_WAIT_MIN = 30;
+// 使用量を出すサービス（この順に並ぶ。使わないものは消してよい）。
+// url: タップで開く先。各アプリが受け付けているリンクなので、アプリがあればアプリが、なければ Safari が開く。
+// appId: アイコンを取ってくる App Store の番号
+const USAGE_APPS = [
+  { id: "claude", name: "Claude", url: "https://claude.ai/new", appId: "6473753684", color: "#d97757" },
+  { id: "codex", name: "Codex", url: "https://chatgpt.com/open-app", appId: "6448311069", color: "#10a37f" },
+  { id: "grok", name: "Grok", url: "https://grok.com/", appId: "6670324846", color: "#4a4a4f" },
+];
 
 // 色は [ライト, ダーク] の組で持つ。状態の色はそのまま文字・帯・うすい背景に使う
 const PAL = {
@@ -126,15 +134,22 @@ function demoData() {
     a("api-server", "main", "依存パッケージの更新", "done", 25,
       { unread: true, message: "更新して PR を作りました" }),
   ];
+  const claude = {
+    status: "ok",
+    session: { usedPercent: 64, resetsAt: now + 95 * 60000 },
+    weekly: { usedPercent: 38, resetsAt: now + 4 * 86400000 },
+    fableWeekly: { usedPercent: 0, resetsAt: now + 4 * 86400000 },
+    updatedAt: now,
+  };
   return {
     ok: true, generatedAt: now, appRunning: true, runtimeReady: true,
     counts: { working: 2, attention: 2, done: 1, idle: 3, subagents: 2, unreadDone: 1, doneToday: 7 },
     agents,
-    usage: {
-      session: { usedPercent: 64, resetsAt: now + 95 * 60000 },
-      weekly: { usedPercent: 38, resetsAt: now + 4 * 86400000 },
-      fableWeekly: { usedPercent: 0, resetsAt: now + 4 * 86400000 },
-      updatedAt: now,
+    usage: claude,
+    usages: {
+      claude,
+      codex: { status: "ok", monthly: { usedPercent: 18, resetsAt: now + 17 * 86400000 }, updatedAt: now },
+      grok: { status: "ok", weekly: { usedPercent: 83, resetsAt: now + 2 * 86400000 }, updatedAt: now },
     },
   };
 }
@@ -309,18 +324,19 @@ function tiles(w, d) {
   });
 }
 
-// ---- Claude の使用上限 ----
+// ---- 使用上限（Claude / Codex / Grok） ----
 function usageKey(p) {
   if (p >= 95) return "error";
   if (p >= 80) return "attention";
   return null;
 }
 
-// 24時間以内なら「1:00」、それ以降は「土 3:00」
+// 24時間以内なら「1:00」、1 週間以内なら「土 3:00」、それより先は「1/14」
 function resetText(ms) {
   if (!ms) return "";
   const df = new DateFormatter();
-  df.dateFormat = ms - Date.now() < 24 * 3600000 ? "H:mm" : "E H:mm";
+  const left = ms - Date.now();
+  df.dateFormat = left < 24 * 3600000 ? "H:mm" : left < 7 * 24 * 3600000 ? "E H:mm" : "M/d";
   df.locale = "ja_JP";
   return df.string(new Date(ms));
 }
@@ -333,47 +349,152 @@ function barImage(pct, width) {
   return shapeImage(width, BAR_H, [[width, C.track], [used, key ? C[key] : C.meter]]);
 }
 
-// 「5h ▬▬▬▬ 18%」。opts.table を付けると列をそろえてリセット時刻を右端に出す（大サイズ用）
-function usageRow(stack, label, win, barWidth, opts = {}) {
-  const row = stack.addStack();
-  row.layoutHorizontally();
-  row.centerAlignContent();
-  const key = usageKey(win.usedPercent);
-  if (opts.table) {
-    const l = row.addStack();
-    l.size = new Size(58, 0);
-    addText(l, label, 10, C.sub);
-    l.addSpacer();
-  } else {
-    addText(row, label, 10, C.sub);
-    row.addSpacer(5);
-  }
-  const img = row.addImage(barImage(win.usedPercent, barWidth));
-  img.imageSize = new Size(barWidth, BAR_H);
-  row.addSpacer(6);
-  addText(row, `${win.usedPercent}%`, 10.5, key ? C[key] : C.text, key ? "num" : "numSemi");
-  if (opts.table) {
-    row.addSpacer();
-    if (win.resetsAt) addText(row, `${resetText(win.resetsAt)} リセット`, 9.5, C.sub);
-  }
-  return row;
-}
-
-// 取れている枠だけを並べる。プランによっては 5 時間枠がない（Ultra など）。
+// 取れている枠だけを並べる。プランによっては 5 時間枠がない（Claude Ultra、Codex Go など）。
 // Fable の週枠は、使っているときか、ほかに枠がないときだけ出す
 function usageWindows(u) {
   if (!u) return [];
   const out = [];
-  if (u.session) out.push({ label: "Claude 5h", short: "5h", win: u.session });
-  if (u.weekly) out.push({ label: "Claude 週", short: "週", win: u.weekly });
+  if (u.session) out.push({ label: "5h", short: "5h", win: u.session });
+  if (u.weekly) out.push({ label: "週", short: "週", win: u.weekly });
+  if (u.monthly) out.push({ label: "月", short: "月", win: u.monthly });
   if (u.fableWeekly && (u.fableWeekly.usedPercent > 0 || !out.length)) {
     out.push({ label: "Fable 週", short: "Fable", win: u.fableWeekly });
   }
   return out;
 }
 
-function usageRowsLarge(u) {
-  return usageWindows(u).map((x) => [x.label, x.win]);
+// USAGE_APPS のうち、サーバーが返してきたものに枠（wins）を付けて返す
+function usageApps(d) {
+  // 古い server.py は Claude の usage しか返さない
+  const all = d.usages || (d.usage ? { claude: d.usage } : {});
+  return USAGE_APPS.filter((app) => all[app.id]).map((app) => {
+    const u = all[app.id];
+    return { ...app, wins: usageWindows(u), note: u.status === "signed-out" ? "未ログイン" : "取得できません" };
+  });
+}
+
+// いちばん上限に近い枠（中・小は 1 サービス 1 枠しか出せない）
+function tightest(wins) {
+  return wins.reduce((a, b) => (b.win.usedPercent > a.win.usedPercent ? b : a));
+}
+
+// アプリのアイコン。App Store から 1 回だけ取り、iPhone に保存して使い回す
+const ICONS = {};
+
+async function loadIcon(app) {
+  const fm = FileManager.local();
+  const path = fm.joinPath(fm.documentsDirectory(), `orca-icon-${app.id}.png`);
+  try {
+    if (fm.fileExists(path)) {
+      ICONS[app.id] = fm.readImage(path);
+      return;
+    }
+    const lookup = new Request(`https://itunes.apple.com/lookup?id=${app.appId}`);
+    lookup.timeoutInterval = 5;
+    const image = new Request((await lookup.loadJSON()).results[0].artworkUrl100);
+    image.timeoutInterval = 5;
+    const icon = await image.loadImage();
+    ICONS[app.id] = icon;
+    fm.writeImage(path, icon);
+  } catch (e) {
+    // 取れないときは頭文字のアイコンで代用し、次の更新でもう一度試す
+  }
+}
+
+const ICON_SIZE = 15;
+
+function letterIcon(app) {
+  const S = ICON_SIZE;
+  const ctx = new DrawContext();
+  ctx.size = new Size(S, S);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+  const p = new Path();
+  p.addRoundedRect(new Rect(0, 0, S, S), 3.5, 3.5);
+  ctx.addPath(p);
+  ctx.setFillColor(new Color(app.color));
+  ctx.fillPath();
+  ctx.setTextAlignedCenter();
+  ctx.setTextColor(Color.white());
+  ctx.setFont(Font.boldSystemFont(10));
+  ctx.drawTextInRect(app.name[0], new Rect(0, 1.5, S, 12));
+  return ctx.getImage();
+}
+
+function addIcon(stack, app, size = ICON_SIZE) {
+  const img = stack.addImage(ICONS[app.id] || letterIcon(app));
+  img.imageSize = new Size(size, size);
+  img.cornerRadius = 3.5;
+}
+
+function addPercent(stack, win, size = 10.5) {
+  const key = usageKey(win.usedPercent);
+  addText(stack, `${win.usedPercent}%`, size, key ? C[key] : C.text, key ? "num" : "numSemi");
+}
+
+function addBar(stack, win, width) {
+  const img = stack.addImage(barImage(win.usedPercent, width));
+  img.imageSize = new Size(width, BAR_H);
+}
+
+// 大: 1 枠 1 行「[アイコン] 5h ▬▬▬▬ 18%      1:00 リセット」。アイコンは各サービスの最初の行だけ
+function usageTable(w, apps) {
+  apps.forEach((app, ai) => {
+    (app.wins.length ? app.wins : [null]).forEach((x, i) => {
+      if (ai + i > 0) w.addSpacer(5);
+      const row = w.addStack();
+      row.layoutHorizontally();
+      row.centerAlignContent();
+      row.url = app.url;
+      if (i === 0) addIcon(row, app);
+      else row.addSpacer(ICON_SIZE);
+      row.addSpacer(7);
+      if (!x) {
+        addText(row, `${app.name} ${app.note}`, 10, C.sub);
+        row.addSpacer();
+        return;
+      }
+      const l = row.addStack();
+      l.size = new Size(44, 0);
+      addText(l, x.label, 10, C.sub);
+      l.addSpacer();
+      addBar(row, x.win, 112);
+      row.addSpacer(6);
+      addPercent(row, x.win);
+      row.addSpacer();
+      if (x.win.resetsAt) addText(row, `${resetText(x.win.resetsAt)} リセット`, 9.5, C.sub);
+    });
+  });
+}
+
+// 中・小: 1 行に全サービスを並べる。中は「[アイコン] 5h ▬▬ 18%」、小は幅がないので「[アイコン] 18%」
+function usageStrip(w, apps, family) {
+  const small = family === "small";
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.centerAlignContent();
+  apps.forEach((app, i) => {
+    if (i > 0) row.addSpacer();
+    const cell = row.addStack();
+    cell.layoutHorizontally();
+    cell.centerAlignContent();
+    if (!small) cell.url = app.url; // 小は場所ごとのタップ先を持てない
+    addIcon(cell, app, small ? 12 : ICON_SIZE);
+    cell.addSpacer(small ? 3 : 5);
+    if (!app.wins.length) {
+      addText(cell, small ? "—" : app.note, 10, C.sub);
+      return;
+    }
+    const x = tightest(app.wins);
+    if (!small) {
+      addText(cell, x.short, 10, C.sub);
+      cell.addSpacer(4);
+      addBar(cell, x.win, 28);
+      cell.addSpacer(4);
+    }
+    addPercent(cell, x.win, small ? 9.5 : 10.5);
+  });
+  if (apps.length === 1) row.addSpacer();
 }
 
 // ロック画面の丸型: 5h の使用率をリングで、件数を中央に描く
@@ -496,7 +617,7 @@ function emptyNote(stack) {
 }
 
 // ---- サイズごとの組み立て ----
-function buildSmall(w, d, active, groups, usage) {
+function buildSmall(w, d, active, groups, apps) {
   w.addSpacer(8);
   heroBlock(w, d, "small");
   if (groups.length) {
@@ -508,11 +629,10 @@ function buildSmall(w, d, active, groups, usage) {
     agentRow(w, a, { more: groups[0].agents.length - 1, hideRepo: a.attention, noAgo: !a.attention });
   }
   w.addSpacer();
-  const wins = usageWindows(usage);
-  if (wins.length) usageRow(w, wins[0].short, wins[0].win, 62);
+  if (apps.length) usageStrip(w, apps, "small");
 }
 
-function buildMedium(w, d, active, groups, usage) {
+function buildMedium(w, d, active, groups, apps) {
   w.addSpacer(8);
   const body = w.addStack();
   body.layoutHorizontally();
@@ -535,21 +655,13 @@ function buildMedium(w, d, active, groups, usage) {
     right.addSpacer(3);
     emptyNote(right);
   }
-  // Claude の使用量は一番下に固定
-  w.addSpacer();
-  const foot = w.addStack();
-  foot.layoutHorizontally();
-  foot.centerAlignContent();
-  const wins = usageWindows(usage);
-  if (wins.length) {
-    usageRow(foot, wins[0].label, wins[0].win, 46);
-    if (wins[1]) {
-      foot.addSpacer(12);
-      usageRow(foot, wins[1].short, wins[1].win, 46);
-    }
+  if (active.length - shown > 0) {
+    right.addSpacer(5);
+    addText(right, `ほか ${active.length - shown} 件`, 10, C.sub);
   }
-  foot.addSpacer();
-  if (active.length - shown > 0) addText(foot, `ほか ${active.length - shown} 件`, 10, C.sub);
+  // 使用量は一番下に固定
+  w.addSpacer();
+  if (apps.length) usageStrip(w, apps, "medium");
 }
 
 // 大サイズで一覧に何件出すかを、残りの高さから決める。
@@ -576,13 +688,13 @@ function pickForLarge(groups, budget) {
 // 大サイズの行の 2 行目に使える幅の目安（ウィジェット幅 338pt から余白と色の帯を引いたもの）
 const LARGE_ROW_WIDTH = 290;
 
-function buildLarge(w, d, active, groups, usage) {
+function buildLarge(w, d, active, groups, apps) {
   w.addSpacer(10);
   tiles(w, d);
   w.addSpacer(12);
-  const urows = usage ? usageRowsLarge(usage) : [];
+  const usageRows = apps.reduce((n, app) => n + Math.max(1, app.wins.length), 0);
   // 一覧に使える高さ（大ウィジェットの高さ 354pt を基準にした目安）
-  const budget = 226 - (urows.length ? urows.length * 18 + 5 : 0);
+  const budget = 234 - (usageRows ? usageRows * 20 + 5 : 0);
   const total = active.length;
   const count = (p) => p.reduce((n, x) => n + x.agents.length, 0);
   let picked = pickForLarge(groups, budget);
@@ -603,12 +715,9 @@ function buildLarge(w, d, active, groups, usage) {
     w.addSpacer(6);
     addText(w, `ほか ${rest} 件`, 10, C.sub);
   }
-  // Claude の使用量は一番下に固定
+  // 使用量は一番下に固定
   w.addSpacer();
-  urows.forEach(([label, win], i) => {
-    if (i > 0) w.addSpacer(5);
-    usageRow(w, label, win, 120, { table: true });
-  });
+  usageTable(w, apps);
 }
 
 // ロック画面用。色は iOS が単色に置き換えるので、文字の太さと記号で差をつける
@@ -699,10 +808,11 @@ async function build() {
   if ((d.counts || {}).attention) w.backgroundColor = C.attentionBg;
   const active = (d.agents || []).filter((a) => a.state !== "idle");
   const groups = groupByRepo(active);
-  const usage = usageWindows(d.usage).length ? d.usage : null;
-  if (family === "small") buildSmall(w, d, active, groups, usage);
-  else if (family === "medium") buildMedium(w, d, active, groups, usage);
-  else buildLarge(w, d, active, groups, usage);
+  const apps = usageApps(d);
+  await Promise.all(apps.map(loadIcon));
+  if (family === "small") buildSmall(w, d, active, groups, apps);
+  else if (family === "medium") buildMedium(w, d, active, groups, apps);
+  else buildLarge(w, d, active, groups, apps);
   return w;
 }
 
