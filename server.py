@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orca の稼働状況を JSON で返す小さな HTTP サーバー。
+"""Orca の稼働状況と Grok Bot の返答待ちを JSON で返す小さな HTTP サーバー。
 
 Tailscale の IP にだけ bind するので、tailnet 内の端末（iPhone 等）からしか見えない。
 GET /status  -> 要約 JSON
@@ -12,8 +12,12 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 ORCA = os.environ.get("ORCA_BIN", "/Applications/Orca.app/Contents/Resources/bin/orca")
+GROK_BOT = Path.home() / "Library/Application Support/Grok Bot"
+
+
 def tailscale_ip():
     """この Mac の Tailscale IPv4（100.64.0.0/10 の範囲）。つながっていなければ None。
 
@@ -93,12 +97,70 @@ def all_usages(now_ms):
     return {name: provider_usage(limits.get(name), now_ms) for name in ("claude", "codex", "grok")}
 
 
-def summarize():
-    now_ms = int(time.time() * 1000)
+def grok_pending(snapshot):
+    """Grok Bot 1.16.1 の保存済み一覧。返答待ちの Bot にだけチャットを開く ID を付ける。"""
+    if snapshot.get("schemaVersion") != 4:
+        raise ValueError("unknown roster schema")
+    rows = snapshot["value"]["rows"]
+    if not isinstance(rows, list):
+        raise ValueError("invalid roster")
+    pending = []
+    seen = set()
+    for row in rows:
+        if row.get("isHiddenFromSidebar") or row.get("isRemovedFromSidebar"):
+            continue
+        wait = row["awaitingUserResponse"]
+        if wait is None or row["id"] in seen:
+            continue
+        since = wait["since"]
+        if type(since) is not int or since <= 0:
+            raise ValueError("invalid wait time")
+        seen.add(row["id"])
+        pending.append({
+            "source": "grokbot", "repo": "Grok Bot", "agentId": row["id"],
+            "title": shorten(row.get("name") or "Grok Bot", 40),
+            "state": "waiting", "attention": True, "since": since, "updatedAt": since,
+        })
+    return pending
+
+
+def grok_status():
+    if not GROK_BOT.is_dir():
+        return None, []
+    try:
+        desktop = json.loads((GROK_BOT / "desktop-status.json").read_text(encoding="utf-8"))
+        if desktop["signedIn"] is not True or desktop["pid"] <= 0:
+            return {"status": "offline"}, []
+        os.kill(desktop["pid"], 0)  # シグナルを送らずにプロセスの存在を確認
+        # ファイル名は不透明。先頭のキーだけを調べ、一覧の本文だけを読む。
+        rosters = []
+        for path in (GROK_BOT / "sand-client-persistence").glob("*.kblob"):
+            with path.open("rb") as src:
+                header = src.readline(1024)
+                if header.endswith(b'.roster.last-roster"\n'):
+                    key = json.loads(header)
+                    if key.startswith("sand.client.slice.account."):
+                        rosters.append(path)
+        # アカウントが特定できなければ別アカウントの情報を混ぜない。
+        if len(rosters) != 1:
+            return {"status": "unavailable"}, []
+        with rosters[0].open("rb") as src:
+            src.readline(1024)
+            agents = grok_pending(json.load(src))
+            updated = int(os.fstat(src.fileno()).st_mtime * 1000)
+        return {"status": "ok", "updatedAt": updated, "attention": len(agents)}, agents
+    except (FileNotFoundError, ProcessLookupError):
+        return {"status": "offline"}, []
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return {"status": "unavailable"}, []
+
+
+def orca_summary(now_ms):
     try:
         st = run_json("status")
         app_running = bool(st.get("app", {}).get("running"))
         runtime_ready = st.get("runtime", {}).get("state") == "ready"
+        ps = run_json("worktree", "ps") if runtime_ready else None
     except Exception:
         app_running, runtime_ready = False, False
 
@@ -106,7 +168,6 @@ def summarize():
         return {"ok": True, "generatedAt": now_ms, "appRunning": app_running,
                 "runtimeReady": False, "counts": {}, "agents": [], "usage": None, "usages": None}
 
-    ps = run_json("worktree", "ps")
     counts = {"working": 0, "attention": 0, "done": 0, "idle": 0, "subagents": 0,
               "unreadDone": 0, "doneToday": 0}
     lt = time.localtime()
@@ -138,6 +199,7 @@ def summarize():
                 counts["idle"] += 1
             counts["subagents"] += len(subs)
             agents.append({
+                "source": "orca",
                 "repo": wt.get("repo"),
                 "worktreeId": wt.get("worktreeId"),
                 "paneKey": a.get("paneKey"),
@@ -155,15 +217,27 @@ def summarize():
                 "automation": wt.get("automationName"),
             })
 
-    order = {"attention": 0, "working": 1, "done": 2}
-    agents.sort(key=lambda x: (order.get("attention" if x["attention"] else x["state"], 3),
-                               -(x["updatedAt"] or 0)))
     usages = all_usages(now_ms)
     claude = (usages or {}).get("claude") or {}
     return {"ok": True, "generatedAt": now_ms, "appRunning": app_running,
             "runtimeReady": True, "counts": counts, "agents": agents,
             # usage は Claude だけを見る古い OrcaStatus.js とロック画面用
             "usage": claude if claude.get("status") == "ok" else None, "usages": usages}
+
+
+def summarize():
+    result = orca_summary(int(time.time() * 1000))
+    bot, pending = grok_status()
+    if bot is not None:
+        result["grokBot"] = bot
+    if pending:
+        result["agents"].extend(pending)
+        counts = result["counts"]
+        counts["attention"] = counts.get("attention", 0) + len(pending)
+    order = {"working": 1, "done": 2}
+    result["agents"].sort(key=lambda a: (
+        0 if a["attention"] else order.get(a["state"], 3), -(a["updatedAt"] or 0)))
+    return result
 
 
 def get_status():
