@@ -28,6 +28,11 @@ for number, line in enumerate(source.splitlines(), 1):
 print("window.WIDGET_SRC = " + json.dumps(source) + ";")
 PYTHON
 OUT="${1:-$ROOT/docs}"
+DESIGN="${2:-focus}"
+case "$DESIGN" in
+  focus|signal|timeline|pop) ;;
+  *) echo "不明なデザイン: $DESIGN" >&2; exit 1 ;;
+esac
 mkdir -p "$OUT"
 
 shot() {
@@ -35,7 +40,7 @@ shot() {
   local name="$view$variant.png"
   "$CHROME" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=2 \
     --user-data-dir="$TMP/profile" --virtual-time-budget=5000 --window-size="$width,$height" \
-    --screenshot="$TMP/$name" --dump-dom "file://$TMP/page.html?view=$view$variant" \
+    --screenshot="$TMP/$name" --dump-dom "file://$TMP/page.html?view=$view$variant&design=$DESIGN" \
     >"$TMP/dom" 2>"$TMP/log" || { cat "$TMP/log" >&2; return 1; }
   if ! grep -q '<body data-ready="1"' "$TMP/dom" || ! test -s "$TMP/$name"; then
     echo "描画失敗: $name" >&2

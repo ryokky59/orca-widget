@@ -6,7 +6,13 @@
 // ウィジェットの「Parameter」欄に IP を入れれば、ここは空のままでよい。
 const MAC_HOST = "";
 const PORT = 8765;
-const HOST = String((typeof args !== "undefined" && args.widgetParameter) || MAC_HOST).trim();
+// Parameter は「IP|デザイン」。例のデータなら demo|signal。省略時は focus。
+const [host, design] = String((typeof args !== "undefined" && args.widgetParameter) || "").split("|").map(s => s.trim());
+const HOST = host || MAC_HOST.trim();
+const signal = design === "signal";
+const timeline = design === "timeline";
+const pop = design === "pop";
+const focus = !signal && !timeline && !pop;
 const URL_STATUS = `http://${HOST}:${PORT}/status`;
 const CACHE_FILE = "orca-status-cache.json";
 const REFRESH_MIN = 5;
@@ -38,13 +44,18 @@ function dyn(pair, alpha = 1) {
 }
 
 const C = {
-  bg: dyn(["#ffffff", "#141518"]),
-  // 要対応があるときの背景（うっすら橙）
-  attentionBg: dyn(["#fff6ea", "#221a11"]),
-  text: dyn(["#16171a", "#f4f4f6"]),
-  sub: dyn(["#62646d", "#9b9da6"]),
-  // カードやバーの下地。背景色が変わってもなじむよう半透明にする
-  card: Color.dynamic(new Color("#000000", 0.045), new Color("#ffffff", 0.075)),
+  bg: dyn(signal ? ["#edf3fb", "#091324"] : timeline ? ["#edf5f5", "#102123"] :
+    pop ? ["#fff8ee", "#251e20"] : ["#ffffff", "#17181c"]),
+  text: dyn(["#151d2b", "#f4f6fc"]),
+  sub: dyn(["#565f70", "#b1bac9"]),
+  panel: dyn(["#152944", "#1b3253"]),
+  paper: dyn(["#ffffff", "#203538"]),
+  white: Color.white(),
+  onPanel: new Color("#d2e1f5"),
+  onFill: new Color("#ffffff", 0.9),
+  fill: { working: new Color("#135ed1"), attention: new Color("#af4f00"),
+    error: new Color("#ce263a"), done: new Color("#087854"), idle: new Color("#39445c") },
+  // バーや区切り線の下地。背景色が変わってもなじむよう半透明にする
   track: Color.dynamic(new Color("#000000", 0.09), new Color("#ffffff", 0.14)),
   // 使用量バーの平常時の色（80% を超えるまでは色をつけない）
   meter: dyn(["#5b5d66", "#c6c8d0"]),
@@ -187,16 +198,19 @@ const UI = {
     tight: 2, compact: 3, label: 4, inline: 5, item: 6, detail: 7,
     text: 8, group: 9, section: 10, column: 12,
   },
-  type: { body: 11, label: 12, title: 12.5, lock: 13, brand: 13.5, ring: 20, tile: 22, hero: 32 },
+  type: { dense: 9.5, body: 11, label: 12, title: 12.5, lock: 13, brand: 13.5, ring: 20, tile: 22, display: 28, hero: 32 },
   scale: { normal: 0.85, title: 0.9, fixed: 1 },
   dot: { connection: 7, stat: 6 },
-  tile: { radius: 11, vertical: 7, leading: 8, trailing: 4, tint: 0.16 },
+  tile: { radius: 11, vertical: 7, tint: 0.11 },
+  badge: { radius: 7, time: 42 },
+  rule: { width: 1, height: 28 },
   stripe: { width: 3, height: 24 },
-  icon: { small: 12, size: 15, radius: 3.5, top: 1.5, line: 13 },
-  usage: { label: 44, shortBar: 28, bar: 88, height: 5 },
+  icon: { dense: 10, small: 12, size: 15, radius: 3.5, top: 1.5, line: 13 },
+  usage: { label: 44, compactBar: 20, shortBar: 28, bar: 88, height: 5, thick: 8, segments: 10, gutter: 1 },
+  axis: { width: 224, height: 8, line: 2, minutes: 60 },
   ring: { size: 60, stroke: 5, inset: 1, numberY: 13, numberH: 24, labelY: 36, labelH: 14, track: 0.25 },
-  small: { repo: 44 },
-  medium: { summary: 88, repo: 56 },
+  small: { repo: 44, meta: 111 },
+  medium: { summary: 88, repo: 56, meta: 184 },
   lock: { repo: 44 },
   // 大の一覧に使える高さ。ヘッダー・カード・外周を引き、使用量と残件表示を先に確保する。
   large: { available: 210, repo: 132, heading: 14, row: 29, more: 14, textWidth: 278 },
@@ -312,68 +326,96 @@ function statColor(s) {
   return s.key ? C[s.key] : C.text;
 }
 
-// 「● 未読 1」
-function miniStat(stack, s) {
+// 中は左列、小は主件数の下に補助件数を並べる。
+function miniStat(stack, s, inverted) {
   const row = stack.addStack();
-  row.layoutHorizontally();
   row.centerAlignContent();
-  addShape(row, UI.dot.stat, UI.dot.stat, s.n > 0 ? (s.key ? C[s.key] : C.meter) : C.track);
-  row.addSpacer(gap.inline);
-  addText(row, s.label, type.body, C.sub);
-  row.addSpacer(gap.label);
-  addText(row, String(s.n), type.body, s.n > 0 ? C.text : C.sub, "numSemi");
-  return row;
+  if (focus || timeline) {
+    addShape(row, UI.dot.stat, UI.dot.stat, s.n > 0 ? statColor(s) : C.track);
+    row.addSpacer(gap.inline);
+  }
+  addText(row, s.label, type.body, inverted ? C.onFill : C.sub);
+  if (inverted) row.addSpacer();
+  else row.addSpacer(gap.label);
+  addText(row, String(s.n), type.body, inverted ? C.white : statColor(s), "numSemi");
 }
 
-// 小・中: いちばん大事な数字を大きく出し、残りは小さく添える。
-// 大きく出すのは 要対応 → 稼働 → 未読の完了 の順で、最初に 1 件以上あるもの
 function heroBlock(stack, d, family) {
   const stats = statList(d);
   const byId = (id) => stats.find((s) => s.id === id);
   const hero = ["attention", "working", "unread"].map(byId).find((s) => s.n > 0) || byId("working");
-  const top = stack.addStack();
-  top.layoutHorizontally();
-  top.bottomAlignContent();
-  addText(top, String(hero.n), type.hero, statColor(hero), "num");
-  top.addSpacer(gap.inline);
-  const lab = top.addStack();
-  lab.setPadding(0, 0, gap.item, 0); // 数字のベースラインにそろえる
-  addText(lab, hero.hero, type.label, statColor(hero), "semibold");
-  top.addSpacer();
-  stack.addSpacer(gap.tight);
-  const rest = stats.filter((s) => s !== hero && (family !== "small" || s.id !== "today"));
-  if (family === "small") {
-    const row = stack.addStack();
-    row.layoutHorizontally();
-    rest.forEach((s, i) => {
-      if (i > 0) row.addSpacer(gap.section);
-      miniStat(row, s);
-    });
-    row.addSpacer();
-  } else {
-    rest.forEach((s, i) => {
-      if (i > 0) stack.addSpacer(gap.compact);
-      miniStat(stack, s).addSpacer();
-    });
+  const small = family === "small";
+  const inverted = !small && (signal || pop);
+  const fill = signal ? C.panel : C.fill[hero.n > 0 ? hero.key : "idle"];
+  if (inverted || (!small && timeline)) {
+    stack.backgroundColor = inverted ? fill : C.paper;
+    stack.cornerRadius = UI.tile.radius;
+    stack.setPadding(gap.compact, gap.item, gap.compact, gap.item);
   }
+  const top = stack.addStack();
+  top.centerAlignContent();
+  if (small && (pop || signal)) {
+    top.backgroundColor = fill;
+    top.cornerRadius = UI.tile.radius;
+    top.setPadding(0, gap.text, 0, gap.text);
+  }
+  let color = statColor(hero);
+  if (signal) color = hero.n > 0 ? new Color(PAL[hero.key][1]) : C.white;
+  if (pop) color = C.white;
+  const label = small ? hero.hero : hero.label;
+  const size = !small && hero.n >= 10 ? type.tile : small || focus ? type.hero : type.display;
+  if (signal) {
+    addText(top, label, type.label, C.onPanel, "semibold");
+    top.addSpacer();
+  }
+  addText(top, String(hero.n), size, color, "num");
+  if (!signal) {
+    top.addSpacer(gap.inline);
+    addText(top, label, type.label, focus || timeline ? C.text : C.white, "semibold");
+    top.addSpacer();
+  }
+  stack.addSpacer(gap.tight);
+  const rest = stats.filter((s) => s !== hero && (!small || s.id !== "today"));
+  const line = small ? stack.addStack() : stack;
+  rest.forEach((s, i) => {
+    if (i > 0) line.addSpacer(small ? gap.section : focus ? gap.tight : gap.compact);
+    miniStat(line, s, inverted);
+  });
+  if (small) line.addSpacer();
 }
 
-// 大: 同じ幅のカードを 4 枚並べる
+// 大は 4 列の幅をそろえ、見出しと値の順や色面で読み方を変える。
 function tiles(w, d) {
   const row = w.addStack();
-  row.layoutHorizontally();
+  if (signal) {
+    row.backgroundColor = C.panel;
+    row.cornerRadius = UI.tile.radius;
+  }
+  row.centerAlignContent();
   statList(d).forEach((s, i) => {
-    if (i > 0) row.addSpacer(gap.item);
-    const t = row.addStack();
-    t.layoutHorizontally();
-    t.setPadding(UI.tile.vertical, UI.tile.leading, UI.tile.vertical, UI.tile.trailing);
-    t.cornerRadius = UI.tile.radius;
-    t.backgroundColor = s.id === "attention" && s.n > 0 ? dyn(PAL[s.key], UI.tile.tint) : C.card;
-    const col = t.addStack();
+    if (i > 0) {
+      if (focus) addShape(row, UI.rule.width, UI.rule.height, C.track);
+      else row.addSpacer(gap.item);
+    }
+    const col = row.addStack();
     col.layoutVertically();
-    addText(col, String(s.n), type.tile, statColor(s), "num");
-    addText(col, s.tile, type.body, C.sub, "medium");
-    t.addSpacer(); // 中に伸びる余白を入れると 4 枚が同じ幅になる
+    const pad = focus || pop ? gap.compact : UI.tile.vertical;
+    col.setPadding(pad, 0, pad, 0);
+    col.cornerRadius = UI.tile.radius;
+    if (timeline) col.backgroundColor = C.paper;
+    if (pop) col.backgroundColor = C.fill[s.n > 0 && s.key ? s.key : "idle"];
+    const number = signal && s.n > 0 && s.key ? new Color(PAL[s.key][1]) :
+      pop || signal ? C.white : focus && s.id !== "attention" && s.n > 0 ? C.text : statColor(s);
+    const caption = signal ? C.onPanel : pop ? C.onFill : C.sub;
+    function centered(value, size, color, weight) {
+      const line = col.addStack();
+      line.addSpacer();
+      addText(line, value, size, color, weight);
+      line.addSpacer();
+    }
+    if (signal || timeline) centered(s.tile, type.body, caption, "medium");
+    centered(String(s.n), focus || pop ? type.display : type.tile, number, "num");
+    if (focus || pop) centered(s.tile, type.body, caption, "medium");
   });
 }
 
@@ -394,10 +436,49 @@ function resetText(ms) {
   return df.string(new Date(ms));
 }
 
-function barImage(pct, width) {
+// 目盛りの中央は 30 分。60 分を超えた時間は右端の数字で示す。
+function axisImage(ratio, width, color, markWait) {
+  const { height, line, minutes } = UI.axis;
+  const ctx = new DrawContext();
+  ctx.size = new Size(width, height);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+  const r = height / 2;
+  const span = width - height;
+  const value = Math.min(1, Math.max(0, ratio)) * span;
+  ctx.setFillColor(C.track);
+  ctx.fillRect(new Rect(r, r - line / 2, span, line));
+  ctx.setFillColor(color);
+  ctx.fillRect(new Rect(r, r - line / 2, value, line));
+  if (markWait) {
+    ctx.setFillColor(C.sub);
+    ctx.fillRect(new Rect(r + span * LONG_WAIT_MIN / minutes, 0, UI.rule.width, height));
+  }
+  ctx.setFillColor(color);
+  ctx.fillEllipse(new Rect(value, 0, height, height));
+  return ctx.getImage();
+}
+
+function barImage(pct, width, height) {
   const key = usageKey(pct);
-  const used = Math.max(0, Math.min(100, pct)) / 100 * width;
-  return shapeImage(width, UI.usage.height, [[width, C.track], [used, key ? C[key] : C.meter]]);
+  const color = key ? C[key] : C.meter;
+  const ratio = Math.max(0, Math.min(100, pct)) / 100;
+  if (timeline) return axisImage(ratio, width, color, false);
+  if (!signal) return shapeImage(width, height, [[width, C.track], [ratio * width, color]]);
+  const ctx = new DrawContext();
+  ctx.size = new Size(width, height);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+  const { segments, gutter } = UI.usage;
+  const step = (width + gutter) / segments;
+  for (let i = 0; i < segments; i++) {
+    const fraction = Math.max(0, Math.min(1, ratio * segments - i));
+    ctx.setFillColor(C.track);
+    ctx.fillRect(new Rect(i * step, 0, step - gutter, height));
+    ctx.setFillColor(color);
+    ctx.fillRect(new Rect(i * step, 0, (step - gutter) * fraction, height));
+  }
+  return ctx.getImage();
 }
 
 // 取れている枠だけを並べる。プランによっては 5 時間枠がない（Claude Ultra、Codex Go など）。
@@ -476,21 +557,31 @@ function addIcon(stack, app, size = UI.icon.size) {
   img.cornerRadius = UI.icon.radius;
 }
 
-function addPercent(stack, win) {
+function addPercent(stack, win, compact = false) {
   const key = usageKey(win.usedPercent);
-  addText(stack, `${win.usedPercent}%`, type.body, key ? C[key] : C.text, key ? "num" : "numSemi");
+  const dense = compact && win.usedPercent >= 100;
+  addText(stack, `${win.usedPercent}%`, dense ? type.dense : type.body, key ? C[key] : C.text, dense ? "semibold" : key ? "num" : "numSemi");
 }
 
 function addBar(stack, win, width) {
-  const img = stack.addImage(barImage(win.usedPercent, width));
-  img.imageSize = new Size(width, UI.usage.height);
+  const height = timeline ? UI.axis.height : pop || signal ? UI.usage.thick : UI.usage.height;
+  const img = stack.addImage(barImage(win.usedPercent, width, height));
+  img.imageSize = new Size(width, height);
 }
 
 // 大: 1 枠 1 行「[アイコン] 5h ▬▬▬▬ 18%      1:00 リセット」。アイコンは各サービスの最初の行だけ
-function usageTable(w, apps) {
+function usageTable(w, apps, heading, serviceGap) {
+  if (heading) {
+    const row = w.addStack();
+    addText(row, "使用率", type.body, C.sub, "semibold");
+    row.addSpacer();
+    addText(row, "リセット", type.body, C.sub, "medium");
+    w.addSpacer(gap.item);
+  }
   apps.forEach((app, ai) => {
     (app.wins.length ? app.wins : [null]).forEach((x, i) => {
-      if (ai + i > 0) w.addSpacer(gap.inline);
+      if (i > 0) w.addSpacer(gap.inline);
+      else if (ai > 0) w.addSpacer(serviceGap);
       const row = w.addStack();
       row.layoutHorizontally();
       row.centerAlignContent();
@@ -511,7 +602,7 @@ function usageTable(w, apps) {
       row.addSpacer(gap.item);
       addPercent(row, x.win);
       row.addSpacer();
-      if (x.win.resetsAt) addText(row, `${resetText(x.win.resetsAt)} リセット`, type.body, C.sub);
+      if (x.win.resetsAt) addText(row, resetText(x.win.resetsAt) + (heading ? "" : " リセット"), type.body, C.sub);
     });
   });
 }
@@ -528,20 +619,22 @@ function usageStrip(w, apps, family) {
     cell.layoutHorizontally();
     cell.centerAlignContent();
     if (!small) cell.url = app.url; // 小は場所ごとのタップ先を持てない
-    addIcon(cell, app, small ? UI.icon.small : UI.icon.size);
-    cell.addSpacer(small ? gap.tight : gap.inline);
-    if (!app.wins.length) {
+    const x = app.wins.length ? tightest(app.wins) : null;
+    const wide = x && x.win.usedPercent >= 100;
+    const iconSize = wide && small ? UI.icon.dense : small ? UI.icon.small : UI.icon.size;
+    addIcon(cell, app, iconSize);
+    if (!small || !wide) cell.addSpacer(small ? gap.tight : gap.inline);
+    if (!x) {
       addText(cell, small ? "—" : app.note, type.body, C.sub);
       return;
     }
-    const x = tightest(app.wins);
     if (!small) {
       addText(cell, x.short, type.body, C.sub);
       cell.addSpacer(gap.label);
-      addBar(cell, x.win, UI.usage.shortBar);
+      addBar(cell, x.win, wide || x.short === "Fable" ? UI.usage.compactBar : UI.usage.shortBar);
       cell.addSpacer(gap.label);
     }
-    addPercent(cell, x.win);
+    addPercent(cell, x.win, small);
   });
   if (apps.length === 1) row.addSpacer();
 }
@@ -617,7 +710,22 @@ function agentRow(w, a, opts = {}) {
   row.centerAlignContent();
   row.url = agentLink(a); // 中・大サイズでは行ごとにタップ先を分けられる
   const key = rowKey(a);
-  addShape(row, UI.stripe.width, UI.stripe.height, C[key]);
+  const large = !!opts.message;
+  const timed = large && a.attention && a.since;
+  if (signal && timed) {
+    const time = row.addStack();
+    time.size = new Size(UI.badge.time, UI.stripe.height);
+    time.centerAlignContent();
+    time.backgroundColor = dyn(PAL[key], UI.tile.tint);
+    time.cornerRadius = UI.badge.radius;
+    time.addSpacer();
+    addText(time, ago(a.since), type.label, C[key], "num");
+    time.addSpacer();
+  } else if (timeline || focus) {
+    addShape(row, UI.dot.connection, UI.dot.connection, C[key]);
+  } else {
+    addShape(row, UI.stripe.width, UI.stripe.height, C[key]);
+  }
   row.addSpacer(gap.text);
   const body = row.addStack();
   body.layoutVertically();
@@ -628,22 +736,49 @@ function agentRow(w, a, opts = {}) {
   // 2 行目: リポジトリ · 状態 · 時間（大はそのあとに最後のメッセージ）
   const meta = body.addStack();
   meta.layoutHorizontally();
-  const name = fitText(repo, opts.compact ? UI.small.repo : UI.medium.repo, type.body);
-  const leading = opts.hideRepo ? "" : `${name} · `;
+  if (opts.separate) meta.setPadding(gap.tight, 0, 0, 0);
+  // 長いツール名よりも待ち時間を優先する。残った幅でリポジトリ名を縮める。
+  const width = opts.compact ? UI.small.meta : large ? opts.message - (timed ? UI.badge.time : 0) : UI.medium.meta;
+  const suffix = opts.more ? (opts.compact ? ` 他${opts.more}` : ` · 他${opts.more}`) : "";
+  let state = stateText(a, !opts.noAgo && !timed, opts.compact);
+  if (a.tool && textWidth(state, type.body) > width - (opts.hideRepo ? 0 : UI.medium.repo)) {
+    const plain = stateText({ ...a, tool: null }, !opts.noAgo && !timed, opts.compact);
+    const space = width - textWidth(plain + suffix + (opts.hideRepo ? " " : " · … · "), type.body);
+    const tool = fitText(a.tool, space, type.body);
+    state = stateText({ ...a, tool }, !opts.noAgo && !timed, opts.compact);
+  }
+  const repoWidth = width / UI.scale.normal - textWidth(" · " + state + suffix, type.body);
+  const name = fitText(repo, Math.min(opts.compact ? UI.small.repo : UI.medium.repo, repoWidth), type.body);
+  const leading = opts.hideRepo || !name ? "" : `${name} · `;
   if (leading) addText(meta, leading, type.body, C.sub);
   const strong = isLongWait(a) || (a.state === "done" && a.unread);
-  addText(meta, stateText(a, !opts.noAgo, opts.compact), type.body, C[key], strong ? "bold" : "medium");
-  if (opts.more) addText(meta, opts.compact ? ` 他${opts.more}` : ` · 他${opts.more}`, type.body, C.sub);
+  addText(meta, state, type.body, C[key], strong ? "bold" : "medium");
+  if (suffix) addText(meta, suffix, type.body, C.sub);
   if (opts.message && a.message) {
     // 状態の文字が押しつぶされないよう、メッセージは残りの幅に収まる長さに切ってから出す
-    const state = stateText(a, !opts.noAgo);
-    const msg = fitText(a.message, opts.message - textWidth(leading + state, type.body) - gap.detail, type.body);
-    if (msg) {
+    const msg = fitText(a.message, opts.detail ? width : width - textWidth(leading + state, type.body) - gap.detail, type.body);
+    if (msg && opts.detail) {
+      body.addSpacer(gap.tight);
+      addText(body, msg, type.body, C.sub);
+    } else if (msg) {
       meta.addSpacer(gap.detail);
       addText(meta, msg, type.body, C.sub, "regular", UI.scale.fixed);
     }
   }
   meta.addSpacer();
+  if (timed && !signal) {
+    row.addSpacer(gap.item);
+    const time = row.addStack();
+    time.size = new Size(UI.badge.time, 0);
+    time.addSpacer();
+    addText(time, ago(a.since), type.title, C[key], "num");
+  }
+  if (opts.axis && timed) {
+    body.addSpacer(gap.label);
+    const elapsed = (Date.now() - a.since) / 60000;
+    const img = body.addImage(axisImage(elapsed / UI.axis.minutes, UI.axis.width, C[key], true));
+    img.imageSize = new Size(UI.axis.width, UI.axis.height);
+  }
 }
 
 // 文字幅のおおよその見積もり（全角は 1 文字ぶん、半角は 0.6 文字ぶん）
@@ -670,22 +805,28 @@ function emptyNote(stack) {
 
 // ---- サイズごとの組み立て ----
 function buildSmall(w, d, active, groups, apps) {
-  w.addSpacer(gap.item);
+  const balance = focus && groups.length > 0 && apps.length > 0;
+  w.addSpacer(balance ? gap.label : gap.item);
+  if (balance) w.addSpacer();
   heroBlock(w, d, "small");
   if (groups.length) {
     // 小サイズは行ごとのタップ先を持てないので、先頭の 1 件を開く
     w.url = agentLink(active[0]);
-    w.addSpacer(gap.item);
+    w.addSpacer(balance ? gap.inline : gap.item);
+    if (balance) w.addSpacer();
     const a = groups[0].agents[0];
     // 幅が狭いので、要対応のときはリポジトリ名を、それ以外は経過時間を省く
     agentRow(w, a, { compact: true, more: groups[0].agents.length - 1, hideRepo: a.attention, noAgo: !a.attention });
   }
+  if (balance) w.addSpacer(gap.inline);
   w.addSpacer();
   if (apps.length) usageStrip(w, apps, "small");
 }
 
 function buildMedium(w, d, active, groups, apps) {
-  w.addSpacer(gap.item);
+  const balance = focus && apps.length > 0;
+  w.addSpacer(balance ? gap.label : gap.item);
+  if (balance) w.addSpacer();
   const body = w.addStack();
   body.layoutHorizontally();
   body.topAlignContent();
@@ -698,9 +839,10 @@ function buildMedium(w, d, active, groups, apps) {
   right.layoutVertically();
   // 1 プロジェクト 1 行。一番急ぎのものを出して残りは「他N」
   let shown = 0;
+  const separate = focus && groups.length <= 2;
   groups.slice(0, 2).forEach((g, i) => {
-    if (i > 0) right.addSpacer(gap.detail);
-    agentRow(right, g.agents[0], { more: g.agents.length - 1 });
+    if (i > 0) right.addSpacer(separate ? gap.column : gap.detail);
+    agentRow(right, g.agents[0], { more: g.agents.length - 1, separate });
     shown += g.agents.length;
   });
   if (!groups.length) {
@@ -712,6 +854,7 @@ function buildMedium(w, d, active, groups, apps) {
     addText(right, `ほか ${active.length - shown} 件`, type.body, C.sub);
   }
   // 使用量は一番下に固定
+  if (balance) w.addSpacer(gap.inline);
   w.addSpacer();
   if (apps.length) usageStrip(w, apps, "medium");
 }
@@ -736,13 +879,17 @@ function pickForLarge(groups, budget) {
     out.push(picked);
     if (picked.agents.length < g.agents.length) break;
   }
-  return out;
+  return { rows: out, height: h };
 }
 
 function buildLarge(w, d, active, groups, apps) {
+  // Focus は一覧の下だけに空きが偏らないよう、集計の前後にも余白を分ける。
+  const balance = focus && active.length > 0 && apps.length > 0;
   w.addSpacer(gap.section);
+  if (balance) w.addSpacer();
   tiles(w, d);
   w.addSpacer(gap.column);
+  if (balance) w.addSpacer();
   const usageHeight = () => apps.reduce((n, app) => n + Math.max(1, app.wins.length), 0) * (UI.icon.size + gap.inline);
   // 使用枠が多くても要対応の先頭 2 件を確保する。
   const minRows = (UI.large.row + gap.item) * Math.min(2, active.length) + UI.large.more;
@@ -754,27 +901,59 @@ function buildLarge(w, d, active, groups, apps) {
   const count = (p) => p.reduce((n, x) => n + x.agents.length, 0);
   let picked = pickForLarge(groups, budget);
   // 出し切れないときは「ほか N 件」の 1 行ぶんを空ける
-  if (count(picked) < total) picked = pickForLarge(groups, budget - gap.item - UI.large.more);
-  picked.forEach((p, gi) => {
-    if (gi > 0) w.addSpacer(p.group.single ? gap.item : gap.group);
+  if (count(picked.rows) < total) picked = pickForLarge(groups, budget - gap.item - UI.large.more);
+  // 一覧を削らずに入る場合だけ、見出しや経過時間の目盛りを追加する。
+  const rest = total - count(picked.rows);
+  const pending = !!d.counts.attention;
+  let free = budget - picked.height - (rest ? gap.item + UI.large.more : 0);
+  const extra = UI.large.heading + gap.item;
+  const axisHeight = picked.rows.length * (UI.axis.height + gap.label);
+  const axis = timeline && pending && picked.rows.some(p => p.agents[0].since) && free >= axisHeight + extra;
+  if (axis) {
+    const row = w.addStack();
+    addText(row, "待ち時間", type.body, C.sub, "semibold");
+    row.addSpacer();
+    addText(row, `目盛り ${LONG_WAIT_MIN}分  /  右端 ${UI.axis.minutes}分`, type.body, C.sub);
+    w.addSpacer(gap.item);
+    free -= axisHeight + extra;
+  }
+  const heading = apps.length > 0 && free >= extra + gap.item;
+  if (heading) free -= extra;
+  const detailHeight = picked.rows.filter(p => p.agents[0].message).length * (UI.large.heading + gap.tight);
+  const detail = pending && free >= detailHeight + gap.section;
+  if (detail) free -= detailHeight;
+  const roomy = pending && free >= picked.rows.length * gap.column;
+  const separate = focus && roomy && picked.rows.length > 0;
+  if (separate) free -= picked.rows.length * gap.tight + (picked.rows.length - 1) * (gap.column - gap.item);
+  picked.rows.forEach((p, gi) => {
+    if (gi > 0) w.addSpacer(roomy ? gap.column : p.group.single ? gap.item : gap.group);
     if (!p.group.single) {
       groupHeader(w, p.group);
       w.addSpacer(gap.label);
     }
     p.agents.forEach((a, i) => {
       if (i > 0) w.addSpacer(gap.item);
-      agentRow(w, a, { hideRepo: !p.group.single, message: UI.large.textWidth });
+      let parent = w;
+      if (pop && roomy) {
+        parent = w.addStack();
+        parent.backgroundColor = dyn(PAL[rowKey(a)], UI.tile.tint);
+        parent.cornerRadius = UI.tile.radius;
+        parent.setPadding(gap.compact, gap.text, gap.compact, gap.text);
+      }
+      agentRow(parent, a, { axis, detail, separate, hideRepo: !p.group.single, message: UI.large.textWidth - (parent === w ? 0 : gap.text * 2) });
     });
   });
   if (!groups.length) emptyNote(w);
-  const rest = total - count(picked);
   if (rest > 0) {
     w.addSpacer(gap.item);
     addText(w, `ほか ${rest} 件`, type.body, C.sub);
   }
   // 使用量は一番下に固定
+  const spaced = balance && free >= gap.section;
+  const serviceGap = spaced && free >= gap.section + (apps.length - 1) * (gap.text - gap.inline) ? gap.text : gap.inline;
+  if (spaced) w.addSpacer(gap.section);
   w.addSpacer();
-  usageTable(w, apps);
+  usageTable(w, apps, heading, serviceGap);
 }
 
 // ロック画面用。色は iOS が単色に置き換えるので、文字の太さと記号で差をつける
@@ -879,7 +1058,6 @@ async function build() {
       return w;
     }
   }
-  if (d.counts.attention) w.backgroundColor = C.attentionBg;
   const active = visibleAgents(d);
   const groups = d.counts.attention ? active.map((a) => ({ single: true, agents: [a] })) : groupByRepo(active);
   const apps = usageApps(d);

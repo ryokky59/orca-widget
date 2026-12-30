@@ -29,7 +29,9 @@
 const FIXED = new Date(2026, 10, 10, 9, 41, 0).getTime();
 Date.now = () => FIXED;
 
-const view = new URLSearchParams(location.search).get("view") || "home-light";
+const params = new URLSearchParams(location.search);
+const view = params.get("view") || "home-light";
+const design = params.get("design") || "focus";
 const root = document.getElementById("root");
 // Apple HIG > Widgets > iOS dimensions（390×844 と 375×667）。撮影の枠だけを切り替える。
 const narrow = view.endsWith("-narrow");
@@ -43,7 +45,7 @@ const frames = {
 };
 async function render(family, options) {
   const [width, height] = frames[family];
-  const el = await ScriptableEmu.renderWidget(WIDGET_SRC, { family, width, height, ...options });
+  const el = await ScriptableEmu.renderWidget(WIDGET_SRC, { family, width, height, parameter: "demo|" + design, ...options });
   el.dataset.family = family;
   return el;
 }
