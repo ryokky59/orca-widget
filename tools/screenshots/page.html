@@ -5,7 +5,7 @@
 <style>
   html, body { margin: 0; padding: 0; }
   body { -webkit-font-smoothing: antialiased; }
-  .home { display: inline-flex; gap: 24px; padding: 28px; border-radius: 0; }
+  .home { display: flex; min-height: 100vh; box-sizing: border-box; align-items: flex-start; justify-content: center; gap: 24px; padding: 28px; border-radius: 0; }
   .home.light { background: linear-gradient(140deg, #c9d6f2 0%, #d8cdee 55%, #f0d3dc 100%); }
   .home.dark { background: linear-gradient(140deg, #1b2440 0%, #2a1f45 55%, #3d1f30 100%); }
   .col { display: flex; flex-direction: column; gap: 22px; }
@@ -31,21 +31,35 @@ Date.now = () => FIXED;
 
 const view = new URLSearchParams(location.search).get("view") || "home-light";
 const root = document.getElementById("root");
-const R = (family, w, h, extra = {}) =>
-  ScriptableEmu.renderWidget(WIDGET_SRC, { family, width: w, height: h, ...extra });
+// Apple HIG > Widgets > iOS dimensions（390×844 と 375×667）。撮影の枠だけを切り替える。
+const narrow = view.endsWith("-narrow");
+const frames = {
+  small: narrow ? [148, 148] : [158, 158],
+  medium: narrow ? [321, 148] : [338, 158],
+  large: narrow ? [321, 324] : [338, 354],
+  accessoryInline: narrow ? [225, 26] : [234, 26],
+  accessoryCircular: narrow ? [68, 68] : [72, 72],
+  accessoryRectangular: narrow ? [153, 68] : [160, 72],
+};
+async function render(family, options) {
+  const [width, height] = frames[family];
+  const el = await ScriptableEmu.renderWidget(WIDGET_SRC, { family, width, height, ...options });
+  el.dataset.family = family;
+  return el;
+}
 
 (async () => {
   if (view.startsWith("home")) {
-    const theme = view.endsWith("dark") ? "dark" : "light";
+    const theme = view.startsWith("home-dark") ? "dark" : "light";
     const home = document.createElement("div");
     home.className = `home ${theme}`;
-    const left = await R("large", 338, 354, { theme });
+    const left = await render("large", { theme });
     const right = document.createElement("div");
     right.className = "col";
-    const med = await R("medium", 338, 158, { theme });
+    const med = await render("medium", { theme });
     const row = document.createElement("div");
     row.className = "row";
-    const small = await R("small", 158, 158, { theme });
+    const small = await render("small", { theme });
     [left, med, small].forEach((e) => e.classList.add("w"));
     row.append(small);
     right.append(med, row);
@@ -54,17 +68,17 @@ const R = (family, w, h, extra = {}) =>
   } else {
     const lock = document.createElement("div");
     lock.className = "lock";
-    const inline = await R("accessoryInline", 260, 22, { mono: true });
+    const inline = await render("accessoryInline", { mono: true });
     inline.style.alignItems = "center";
-    inline.style.width = "auto";
+    inline.style.justifyContent = "center";
     const date = document.createElement("div");
     date.className = "date";
     date.append(Object.assign(document.createElement("span"), { textContent: "11月10日 火" }), inline);
     const clock = Object.assign(document.createElement("div"), { className: "clock", textContent: "9:41" });
     const acc = document.createElement("div");
     acc.className = "acc";
-    const circ = await R("accessoryCircular", 72, 72, { mono: true });
-    const rect = await R("accessoryRectangular", 172, 72, { mono: true });
+    const circ = await render("accessoryCircular", { mono: true });
+    const rect = await render("accessoryRectangular", { mono: true });
     rect.classList.add("rect");
     acc.append(circ, rect);
     lock.append(date, clock, acc);
@@ -72,6 +86,21 @@ const R = (family, w, h, extra = {}) =>
   }
   await document.fonts.ready;
   ScriptableEmu.shrinkTexts(root);
+  for (const widget of root.querySelectorAll("[data-family]")) {
+    const box = widget.getBoundingClientRect();
+    for (const node of widget.querySelectorAll(".wtext, img")) {
+      const r = node.getBoundingClientRect();
+      // タイトルと末尾を省略済みのメッセージ以外の欠けを検出する。
+      const title = node.matches(".wtext:first-child:has(+ div > .wtext)");
+      if (node.scrollWidth > node.clientWidth && !title && !node.textContent.endsWith("…")) {
+        throw new Error(widget.dataset.family + " の表示欠け: " + node.textContent);
+      }
+      if (!r.width || !r.height || r.left < box.left - 1 || r.top < box.top - 1 ||
+          r.right > box.right + 1 || r.bottom > box.bottom + 1 || node.scrollHeight > node.clientHeight + 1) {
+        throw new Error(widget.dataset.family + " の枠外または高さ不足: " + (node.textContent || "画像"));
+      }
+    }
+  }
   document.body.dataset.ready = "1";
 })().catch((e) => { document.body.textContent = "ERROR: " + e.stack; });
 </script>
